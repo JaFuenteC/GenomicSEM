@@ -1,7 +1,7 @@
 userGWAS <- function(covstruc=NULL, SNPs=NULL, estimation="DWLS", model="", printwarn=TRUE,
                      sub=FALSE,cores=NULL, toler=FALSE, SNPSE=FALSE, parallel=TRUE, GC="standard", MPI=FALSE,
                      smooth_check=FALSE, TWAS=FALSE, std.lv=FALSE,fix_measurement=TRUE,Q_SNP=FALSE,
-                     analytic=FALSE, batch_size=100000, usermod=NULL){
+                     analytic=FALSE, batch_size=100000, usermod=NULL, loadings=NULL){
   
   # ── Argument cross-checks for analytic option ─────────────────────────────────
   if (analytic && !isFALSE(sub)) {
@@ -29,8 +29,21 @@ userGWAS <- function(covstruc=NULL, SNPs=NULL, estimation="DWLS", model="", prin
     )
   }
 
+  if (!is.null(loadings) && !analytic) {
+    stop(
+      "The 'loadings' argument is only used when analytic=TRUE.\n",
+      "Please either set analytic=TRUE to use the analytic estimator, or remove\n",
+      "the 'loadings' argument to use standard iterative estimation."
+    )
+  }
+
+  if (!is.null(loadings) && !is.null(usermod)) {
+    stop("Please supply only one of 'loadings' or 'usermod', not both.")
+  }
+
   # ── Model permissibility check for analytic option ────────────────────────────
-  if (analytic) {
+  # (not needed when loadings are supplied directly: there is no model syntax to check)
+  if (analytic && is.null(loadings)) {
     .check_analytic_model(model)
   }
 
@@ -42,6 +55,7 @@ userGWAS <- function(covstruc=NULL, SNPs=NULL, estimation="DWLS", model="", prin
         LDSCoutput = covstruc,
         model      = model,
         usermod    = usermod,
+        loadings   = loadings,
         batch_size = batch_size
       )
     )

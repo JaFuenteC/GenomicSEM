@@ -18,6 +18,12 @@
 #'   supplied, the function skips fitting the no-SNP model internally and uses
 #'   these parameter estimates directly to extract lambda coefficients.
 #'   Default is \code{NULL}.
+#' @param loadings Optional. A numeric matrix (or data.frame) of factor loadings
+#'   supplied directly, without fitting any model. Rows are traits and must be
+#'   named with the trait names used in \code{LDSCoutput}; columns are factors and
+#'   must be named (the column names become the factor names in the output).
+#'   Use 0 (not \code{NA}) for traits that do not load on a factor. When
+#'   supplied, \code{model} and \code{usermod} are not used. Default is \code{NULL}.
 #' @param batch_size Integer. Number of SNPs to process per batch. Larger
 #'   values increase memory use but reduce overhead. Default is \code{100000}.
 #'
@@ -71,7 +77,7 @@
 #' }
 #'
 #' @keywords internal
-.userGWASa <- function(sumstats, LDSCoutput, model, usermod = NULL, batch_size = 100000) {
+.userGWASa <- function(sumstats, LDSCoutput, model = "", usermod = NULL, loadings = NULL, batch_size = 100000) {
 
   # Helper function: V' M V
   VMV <- function(V1, M, V2) { V1 %*% M %*% V2 }
@@ -152,8 +158,55 @@
   # regardless of whether input is a data.table, tibble, or other tabular class
   sumstats <- as.data.frame(sumstats)
 
-  # ── No-SNP model ──────────────────────────────────────────────────────────────
-  if (is.character(model) & is.null(usermod)) {
+  # ── Loadings supplied directly: skip the no-SNP model entirely ───────────────
+  if (!is.null(loadings)) {
+    loadings <- as.matrix(loadings)
+    trait_names <- colnames(LDSCoutput$S)
+
+    if (!is.numeric(loadings) || any(!is.finite(loadings))) {
+      stop("'loadings' must be a numeric matrix with no NA/NaN/Inf values (use 0 for traits that do not load on a factor).",
+           call. = FALSE)
+    }
+    if (is.null(rownames(loadings)) || is.null(colnames(loadings)) ||
+        anyDuplicated(rownames(loadings)) || anyDuplicated(colnames(loadings))) {
+      stop("'loadings' must have unique row names (trait names) and unique column names (factor names).",
+           call. = FALSE)
+    }
+    unknown <- setdiff(rownames(loadings), trait_names)
+    if (length(unknown) > 0) {
+      stop("'loadings' contains trait(s) not found in the LDSC output: ",
+           paste(unknown, collapse = ", "), call. = FALSE)
+    }
+    unused <- setdiff(trait_names, rownames(loadings))
+    if (length(unused) > 0) {
+      warning("Trait(s) in the LDSC output absent from 'loadings' are given a loading of 0 on every factor: ",
+              paste(unused, collapse = ", "), call. = FALSE)
+    }
+    empty <- colnames(loadings)[colSums(loadings != 0) == 0]
+    if (length(empty) > 0) {
+      stop("Factor(s) in 'loadings' with all-zero loadings: ", paste(empty, collapse = ", "), call. = FALSE)
+    }
+    if (any(colSums(loadings != 0) == 1)) {
+      warning("Factor(s) with a single non-zero loading: ",
+              paste(colnames(loadings)[colSums(loadings != 0) == 1], collapse = ", "),
+              ". Q_SNP is not informative for such factors.", call. = FALSE)
+    }
+
+    # Express as the same long table usermodel()$results provides
+    nosnpmod <- data.frame(
+      lhs = rep(colnames(loadings), each = nrow(loadings)),
+      op  = "=~",
+      rhs = rep(rownames(loadings), times = ncol(loadings)),
+      Unstand_Est = as.vector(loadings),
+      stringsAsFactors = FALSE
+    )
+    nosnpmod <- nosnpmod[nosnpmod$Unstand_Est != 0, ]
+    # keep factor order as supplied
+    nosnpmod$lhs <- factor(nosnpmod$lhs, levels = colnames(loadings))
+    nosnpmod <- nosnpmod[order(nosnpmod$lhs), ]
+    nosnpmod$lhs <- as.character(nosnpmod$lhs)
+
+  } else if (is.character(model) & is.null(usermod)) {
     model_lines  <- strsplit(model, "\n")[[1]]
     snp_lines    <- grep("~.*\\bSNP\\b", model_lines, value = TRUE)
     nosnp_model  <- paste(grep("~.*\\bSNP\\b", model_lines, value = TRUE, invert = TRUE),
@@ -187,8 +240,8 @@
   # those from captured_output and proceed with a warning rather than silently
   # letting the NULL/malformed table cascade into extract_lambdas() and surface
   # many steps later as an opaque vector-length error out of paste0()/colnames<-.
-  if (is.null(nosnpmod) || !is.data.frame(nosnpmod) || nrow(nosnpmod) == 0 ||
-      !all(c("lhs", "op", "rhs") %in% colnames(nosnpmod))) {
+  if (is.null(loadings) && (is.null(nosnpmod) || !is.data.frame(nosnpmod) || nrow(nosnpmod) == 0 ||
+      !all(c("lhs", "op", "rhs") %in% colnames(nosnpmod)))) {
 
     recovered <- if (exists("captured_output")) parse_partial_results(captured_output) else NULL
 
@@ -222,7 +275,7 @@
   # Backfill any explicitly fixed ('N*indicator') loadings missing from the table --
   # usermodel() drops these when it falls back to the free-parameters-only table
   # above for an inadmissible/non-converged fit.
-  fixed_loadings <- parse_fixed_loadings(model)
+  fixed_loadings <- if (is.null(loadings)) parse_fixed_loadings(model) else parse_fixed_loadings("")
   missing <- !paste(fixed_loadings$lhs, fixed_loadings$op, fixed_loadings$rhs) %in%
               paste(nosnpmod$lhs, nosnpmod$op, nosnpmod$rhs)
   if (any(missing)) nosnpmod <- dplyr::bind_rows(nosnpmod, fixed_loadings[missing, , drop = FALSE])
